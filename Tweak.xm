@@ -1,6 +1,6 @@
 //
 //  Tweak.xm
-//  ScreenCoreDock  v0.4.3
+//  ScreenCoreDock  v0.4.4
 //
 //  把 ScreenCore「全屏转ScreenCore分屏」改为「全屏转侧贴浮窗」。
 //
@@ -9,7 +9,7 @@
 //    2. 横屏也能转侧贴（v0.1.8）：dock 被方向守卫拒掉时临时顶成竖屏重入，再兜底走 DockManager。
 //    3. 转进横屏不强制收回侧贴（v0.1.9）。
 //    4. 横屏卡片缩到 1/4 并重排（v0.2.x）：LandscapeDockScale 默认 0.5，左右间距对齐，顶部加一点点。
-//    5. 浮窗左侧手势区改为关闭浮窗（v0.3.1），顶部仍为全屏。
+//    5. 浮窗左侧手势区「点击」关闭浮窗（v0.3.1；v0.4.4 起只对点击生效，拖动不再被拦），顶部仍为全屏。
 //    6. 拖动浮窗到底部中央窄条松手转全屏（v0.3.8，触发区高 75pt）。
 //
 //  通知中心与锁屏下的收起行为由 ScreenCore 原生负责（v0.4.2 移除了自 v0.3.5 起的保留拦截）。
@@ -155,6 +155,8 @@ static BOOL hook_dockSession(id self, SEL _cmd, id session, NSInteger corner) {
 
 #pragma mark - 左侧手势区改为关闭浮窗
 
+// 只有「点击」左侧区域条才改成关闭。拖动（拖底转全屏会复用同一入口）不受影响，
+// 否则从左侧条起手拖到底部时会被这里拦成关闭而不是全屏。
 static void hook_handleFullscreenTap(id self, SEL _cmd, id gesture) {
     UIView *region = nil;
     NSString *ident = nil;
@@ -163,7 +165,8 @@ static void hook_handleFullscreenTap(id self, SEL _cmd, id gesture) {
         ident = [region accessibilityIdentifier];
     } @catch (__unused NSException *e) {}
 
-    if (ident && [ident isEqualToString:@"ScreenCore.Split.LeftMoveFullscreen"]) {
+    if ([gesture isKindOfClass:[UITapGestureRecognizer class]] &&
+        ident && [ident isEqualToString:@"ScreenCore.Split.LeftMoveFullscreen"]) {
         [(SCFloatingContainerView *)self sc_handleCloseTap:gesture];
         return;
     }
@@ -438,7 +441,7 @@ static void installHook(int attempt) {
 
 %ctor {
     @autoreleasepool {
-        SC_LOG(@"v0.4.3 loaded in %@", [[NSProcessInfo processInfo] processName]);
+        SC_LOG(@"v0.4.4 loaded in %@", [[NSProcessInfo processInfo] processName]);
         installHook(0);
     }
 }
