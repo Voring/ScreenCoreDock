@@ -1,3 +1,49 @@
+# ScreenCoreDock v0.4.5
+
+## 版本号
+
+- 包名：`com.voring.screencoredock`
+- 版本：`0.4.5`
+- 依赖：`mobilesubstrate, com.susudear.screencore`
+- 架构：`iphoneos-arm64`（编译 arm64 + arm64e）
+- 打包方案：`roothide`
+
+## 本版：无缝过渡——两段动画合成一段
+
+### 问题
+
+「全屏→侧贴」实际是两段动画抢同一个 layer：
+
+1. `orig_openFrontmostApplicationAsSplit:` 内部已经以「大浮窗 frame」启动 presentation 弹簧动画；
+2. 我们的 hook 在同一个 runloop 紧接着 `sc_dockSession:fromCorner:`，又改一次几何。
+
+观感就是「先弹成较大的浮窗，再缩到右上角」。
+
+### 做法
+
+- 运行时扫出实现 `-sc_animatePresentationWithDuration:` 的类并 hook，在**本次打开**（`sc_seamlessActive`）时把时长压成 `0`。ScreenCore 的流程照走、状态照装，只是视觉上瞬间到位，不会触发动画完成回调异常。
+- 随后照旧 `sc_dockSession:fromCorner:`，容器瞬间落到 dock 后的终态。
+- 读 dock 后的终态（`bounds` / `center` / `transform`），把容器**摆回全屏**当起点，再用一段 spring 动画把它送到终态。全程只有一段：全屏 → 右上角侧贴。
+
+容器查找：遍历窗口层级里的 `SCFloatingContainerView`（同级取最上层、要求可见且非空）。找不到就退回 ScreenCore 原动画，不会更糟。
+
+### 新增偏好（`com.voring.screencoredock`，改完立即生效）
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `SeamlessDockTransition` | YES | 总开关；NO 则完全恢复 v0.4.4 的两段动画 |
+| `TransitionDuration` | 0.34 | 这一段动画的时长（秒，0.05–1.0） |
+| `TransitionDamping` | 0.86 | 弹簧阻尼（0.4–1.0，越接近 1 越不弹） |
+
+### 日志
+
+`/var/mobile/Library/Logs/ScreenCoreDock.log` 会写：
+
+- `presentation hook -> <类名>`：presentation hook 装到了哪个类（没这行说明没装到）。
+- `seamless: host=... endSize=... endT=... dur=...`：这次过渡的几何与参数。
+- `seamless: done finished=1`：一段动画收尾。
+- `seamless: 没找到浮窗容器`：退回原动画。
+
 # ScreenCoreDock v0.4.4
 
 ## 版本号
