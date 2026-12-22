@@ -1,3 +1,40 @@
+# ScreenCoreDock v0.4.6
+
+## 版本号
+
+- 包名：`com.voring.screencoredock`
+- 版本：`0.4.6`
+- 依赖：`mobilesubstrate, com.susudear.screencore`
+- 架构：`iphoneos-arm64`（编译 arm64 + arm64e）
+- 打包方案：`roothide`
+
+## 本版：去掉自绘动画，改成一帧直达
+
+v0.4.5 把两段动画压成一段，但仍会闪一下：自绘那段动画本身要从「把容器撑回全屏」起步，这一帧会被提交到屏幕。
+
+本版把自绘动画整段删除：
+
+- 仍然 hook `-sc_animatePresentationWithDuration:`，这一次把时长压成 `0`（ScreenCore 流程照走、状态照装）。
+- `orig_openFrontmostApplicationAsSplit:` 与 `sc_dockSession:fromCorner:` 包进**同一个 `CATransaction`** 并 `setDisableActions:YES`，中间的「大浮窗」状态不提交，屏幕只提交最终侧贴。
+- 不再改容器 `bounds`/`center`/`transform`，不动 App 的场景尺寸，不会再有内容重排。
+
+结果：全屏 → 右上角侧贴，硬切，无过渡帧。
+
+## 偏好
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `SeamlessDockTransition` | YES | NO 则完全恢复 v0.4.4 的两段动画 |
+
+`TransitionDuration` / `TransitionDamping` 在 0.4.6 已不再读取。
+
+## 日志
+
+`/var/mobile/Library/Logs/ScreenCoreDock.log`：
+
+- `presentation hook -> <类名>`：presentation hook 安装目标。
+- `instant dock: result=1`：这次走的是瞬间到位路径。
+
 # ScreenCoreDock v0.4.5
 
 ## 版本号

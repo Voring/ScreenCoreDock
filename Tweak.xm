@@ -1,6 +1,6 @@
 //
 //  Tweak.xm
-//  ScreenCoreDock  v0.4.5
+//  ScreenCoreDock  v0.4.6
 //
 //  把 ScreenCore「全屏转ScreenCore分屏」改为「全屏转侧贴浮窗」。
 //
@@ -11,14 +11,15 @@
 //    4. 横屏卡片缩到 1/4 并重排（v0.2.x）：LandscapeDockScale 默认 0.5，左右间距对齐，顶部加一点点。
 //    5. 浮窗左侧手势区「点击」关闭浮窗（v0.3.1；v0.4.4 起只对点击生效，拖动不再被拦），顶部仍为全屏。
 //    6. 拖动浮窗到底部中央窄条松手转全屏（v0.3.8，触发区高 75pt）。
-//    7. 无缝过渡（v0.4.5）：把「全屏→大浮窗→侧贴」的两段动画合成一段，
-//       直接由全屏收到右上角。SeamlessDockTransition 默认 YES。
+//    7. 瞬间到位（v0.4.6）：全屏→侧贴不做过渡动画，中间「大浮窗」那一帧也不提交，
+//       屏幕直接从全屏切到右上角侧贴。SeamlessDockTransition 默认 YES。
 //
 //  通知中心与锁屏下的收起行为由 ScreenCore 原生负责（v0.4.2 移除了自 v0.3.5 起的保留拦截）。
 //
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <substrate.h>
 
@@ -334,13 +335,14 @@ static NSDictionary *hook_targetFramesForSide(id self, SEL _cmd, NSInteger side)
     return out;
 }
 
-#pragma mark - 无缝过渡（v0.4.5）
+#pragma mark - 瞬间到位（v0.4.6）
 
-// 病因：orig_openFrontmostApplicationAsSplit: 里 ScreenCore 已经用「大浮窗 frame」
-// 启动了 presentation 弹簧动画，我们在同一个 runloop 里又 dock 一次，两个动画抢同一个
-// layer 的几何，看起来就是「先弹大、再缩到右上」。
-// 做法：把这一次的 presentation 时长压成 0（流程照走，状态照装），dock 后台面上瞬间到位；
-// 然后我们自己用一段动画把容器从「全屏」送到 dock 后的终态。
+// 病因：orig_openFrontmostApplicationAsSplit: 里 ScreenCore 会先以「大浮窗 frame」启动
+// presentation 动画，我们在同一个 runloop 里又 dock 一次，两段动画抢同一个 layer 的几何，
+// 看着就是「先弹大、再缩到右上」。
+// 做法：这一次的 presentation 时长压成 0；orig 与 dock 包进同一个 CATransaction 并禁用
+// 隐式动画，中间的「大浮窗」状态不会被提交到屏幕。屏幕只看到最终侧贴，没有过渡动画。
+// v0.4.5 里自绘的那段收缩动画已移除——它自己会多闪一帧。
 
 static BOOL sc_prefBool(NSString *key, BOOL fallback) {
     CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
@@ -354,104 +356,8 @@ static BOOL sc_prefBool(NSString *key, BOOL fallback) {
     return out;
 }
 
-static CGFloat sc_prefDouble(NSString *key, CGFloat fallback) {
-    CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
-                                                    CFSTR("com.voring.screencoredock"));
-    CGFloat out = fallback;
-    if (v) {
-        if (CFGetTypeID(v) == CFNumberGetTypeID()) out = [(__bridge NSNumber *)v doubleValue];
-        CFRelease(v);
-    }
-    return out;
-}
-
 // 只在「接管这一次打开动画」期间为 YES
 static BOOL sc_seamlessActive = NO;
-
-static UIView *sc_findContainerView(UIView *root, int depth) {
-    if (!root || depth > 8) return nil;
-    Class cls = objc_getClass("SCFloatingContainerView");
-    if (!cls) return nil;
-    UIView *found = nil;
-    for (UIView *sub in root.subviews) {
-        if ([sub isKindOfClass:cls] && !sub.hidden && sub.alpha > 0.01 &&
-            sub.bounds.size.width > 1 && sub.bounds.size.height > 1) {
-            found = sub;            // 同级取最上面那个
-            continue;
-        }
-        UIView *deep = sc_findContainerView(sub, depth + 1);
-        if (deep) found = deep;
-    }
-    return found;
-}
-
-static UIView *sc_currentContainerView(void) {
-    NSArray<UIWindow *> *windows = [UIApplication sharedApplication].windows;
-    for (NSInteger i = (NSInteger)windows.count - 1; i >= 0; i--) {
-        UIView *found = sc_findContainerView(windows[i], 0);
-        if (found) return found;
-    }
-    return nil;
-}
-
-static void sc_playSeamlessDockTransition(void) {
-    UIView *container = sc_currentContainerView();
-    UIView *host = container.superview;
-    if (!container || !host) {
-        SC_LOG(@"seamless: 没找到浮窗容器，保留 ScreenCore 原动画");
-        return;
-    }
-
-    CGRect hostBounds = host.bounds;
-    CGSize endSize = container.bounds.size;
-    CGPoint endCenter = container.center;
-    CGAffineTransform endTransform = container.transform;
-    if (hostBounds.size.width < 1 || endSize.width < 1) {
-        SC_LOG(@"seamless: 几何无效 host=%@ end=%@",
-               NSStringFromCGRect(hostBounds), NSStringFromCGRect(container.frame));
-        return;
-    }
-
-    CGFloat duration = sc_prefDouble(@"TransitionDuration", 0.34);
-    if (duration < 0.05) duration = 0.05;
-    if (duration > 1.0) duration = 1.0;
-    CGFloat damping = sc_prefDouble(@"TransitionDamping", 0.86);
-    if (damping < 0.4) damping = 0.4;
-    if (damping > 1.0) damping = 1.0;
-
-    SC_LOG(@"seamless: host=%@ endSize=%@ endCenter=%@ endT=%@ dur=%.2f damp=%.2f",
-           NSStringFromCGRect(hostBounds), NSStringFromCGSize(endSize),
-           NSStringFromCGPoint(endCenter), NSStringFromCGAffineTransform(endTransform),
-           duration, damping);
-
-    // 起点：视觉上的全屏（bounds 撑满 host、居中、无附加 transform）
-    [container.layer removeAllAnimations];
-    [UIView performWithoutAnimation:^{
-        container.transform = CGAffineTransformIdentity;
-        container.bounds = CGRectMake(0, 0, hostBounds.size.width, hostBounds.size.height);
-        container.center = CGPointMake(CGRectGetMidX(hostBounds), CGRectGetMidY(hostBounds));
-    }];
-    [container.layer removeAllAnimations];
-
-    [UIView animateWithDuration:duration
-                          delay:0
-         usingSpringWithDamping:damping
-          initialSpringVelocity:0.25
-                        options:(UIViewAnimationOptionBeginFromCurrentState |
-                                 UIViewAnimationOptionAllowUserInteraction)
-                     animations:^{
-        container.bounds = CGRectMake(0, 0, endSize.width, endSize.height);
-        container.center = endCenter;
-        container.transform = endTransform;
-    } completion:^(BOOL finished) {
-        // ScreenCore 内部状态已经是终态，视觉也收回终态，避免残留偏差
-        container.transform = endTransform;
-        container.bounds = CGRectMake(0, 0, endSize.width, endSize.height);
-        container.center = endCenter;
-        [container setNeedsLayout];
-        SC_LOG(@"seamless: done finished=%d", finished);
-    }];
-}
 
 // ScreenCore 里 presentation 动画的宿主类名不固定，运行时扫出第一个实现者
 static void (*orig_animatePresentation)(id, SEL, double);
@@ -506,17 +412,31 @@ static void sc_dockSessionIfPossible(SCFloatingSceneManager *manager) {
 static BOOL hook_openFrontmostAsSplit(id self, SEL _cmd, CGRect rect) {
     // 打开前先挂上标记：ScreenCore 的 presentation 动画会在 orig 内部启动
     sc_seamlessActive = sc_prefBool(@"SeamlessDockTransition", YES);
-    BOOL result = orig_openFrontmostAsSplit(self, _cmd, rect);
-    if (!result) {
-        sc_seamlessActive = NO;
+
+    if (!sc_seamlessActive) {
+        BOOL result = orig_openFrontmostAsSplit(self, _cmd, rect);
+        if (result) {
+            @autoreleasepool {
+                sc_dockSessionIfPossible((SCFloatingSceneManager *)self);
+            }
+        }
         return result;
     }
 
-    @autoreleasepool {
-        sc_dockSessionIfPossible((SCFloatingSceneManager *)self);
-        if (sc_seamlessActive) sc_playSeamlessDockTransition();
+    // orig + dock 同一个事务、禁用隐式动画：中间态不提交，只提交最终侧贴
+    BOOL result = NO;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    result = orig_openFrontmostAsSplit(self, _cmd, rect);
+    if (result) {
+        @autoreleasepool {
+            sc_dockSessionIfPossible((SCFloatingSceneManager *)self);
+        }
     }
+    [CATransaction commit];
     sc_seamlessActive = NO;
+
+    SC_LOG(@"instant dock: result=%d", result);
     return result;
 }
 
@@ -598,7 +518,7 @@ static void installHook(int attempt) {
 
 %ctor {
     @autoreleasepool {
-        SC_LOG(@"v0.4.5 loaded in %@", [[NSProcessInfo processInfo] processName]);
+        SC_LOG(@"v0.4.6 loaded in %@", [[NSProcessInfo processInfo] processName]);
         installHook(0);
     }
 }
