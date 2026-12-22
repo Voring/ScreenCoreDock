@@ -12,8 +12,8 @@ concurrency:
 
 jobs:
   build:
-    # macos-15 的 arm64 runner 排队严重，回退 macos-14（Intel）更稳
-    runs-on: macos-13
+    # macos-14 已进入淘汰周期，改用 macos-15（arm64）
+    runs-on: macos-15
     timeout-minutes: 45
 
     steps:
